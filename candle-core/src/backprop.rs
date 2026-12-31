@@ -123,7 +123,7 @@ impl Tensor {
                     | Op::MaxPool2D { arg: node, .. }
                     | Op::Copy(node)
                     | Op::Broadcast(node)
-                    | Op::Cmp(node, _)
+                    | Op::Cmp(node, _, _)
                     | Op::Reduce(node, ReduceOp::Min | ReduceOp::Sum | ReduceOp::Max, _)
                     | Op::ToDevice(node)
                     | Op::Transpose(node, _, _)
@@ -600,7 +600,7 @@ impl Tensor {
                     | Op::Reduce(_, ReduceOp::ArgMin, _)
                     | Op::Reduce(_, ReduceOp::ArgMax, _)
                     | Op::Unary(_, UnaryOp::Sign)
-                    | Op::Cmp(_, _) => {}
+                    | Op::Cmp(_, _, _) => {}
                     Op::Reshape(arg) => {
                         let arg_grad = grad.reshape(arg.dims())?;
                         let sum_grad = grads.or_insert(arg)?;

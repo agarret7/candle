@@ -1138,7 +1138,7 @@ impl Tensor {
         let storage = self
             .storage()
             .cmp(op, &rhs.storage(), self.layout(), rhs.layout())?;
-        let op = BackpropOp::new1(self, |a| Op::Cmp(a, op));
+        let op = BackpropOp::new2(self, &rhs, |a, b| Op::Cmp(a, b, op));
         Ok(from_storage(storage, shape.dims(), op, false))
     }
 

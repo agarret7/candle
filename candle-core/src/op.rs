@@ -76,7 +76,8 @@ pub enum UnaryOp {
 pub enum Op {
     Binary(Tensor, Tensor, BinaryOp),
     Unary(Tensor, UnaryOp),
-    Cmp(Tensor, CmpOp),
+    /// `lhs`, `rhs` and the comparison. `rhs` has no gradient, but graph readers need it.
+    Cmp(Tensor, Tensor, CmpOp),
     // The third argument is the reduced shape with `keepdim=true`.
     Reduce(Tensor, ReduceOp, Vec<usize>),
     Matmul(Tensor, Tensor),
