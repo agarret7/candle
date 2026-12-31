@@ -435,7 +435,7 @@ impl candle::CustomOp1 for SoftmaxLastDim {
 }
 
 // Whether any of `tensors` is a variable or computed from one, so its graph is recorded.
-fn tracked(tensors: &[&Tensor]) -> bool {
+pub(crate) fn tracked(tensors: &[&Tensor]) -> bool {
     tensors.iter().any(|t| t.is_variable() || t.op().is_some())
 }
 

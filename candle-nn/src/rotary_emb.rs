@@ -246,6 +246,48 @@ impl candle::CustomOp3 for RotaryEmbI {
     }
 }
 
+/// `cos` or `sin`, `(t, d)` or `(b, t, d)` as the fused kernels take them, as `(1 or b, seq_len, d)`:
+/// the rows the kernels read for a sequence of `seq_len`.
+fn rows(cs: &Tensor, seq_len: usize) -> Result<Tensor> {
+    match cs.rank() {
+        2 => cs.narrow(0, 0, seq_len)?.unsqueeze(0),
+        _ => cs.narrow(1, 0, seq_len),
+    }
+}
+
+/// `rope_i` from basic ops, which record their graph: the fused kernel has no backward pass, and
+/// graph tracers can't see into it. Interleaved pairs, `(b, h, t, d)`.
+fn traced_rope_i(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+    let (b_sz, n_head, seq_len, n_embd) = xs.dims4()?;
+    let cos = rows(cos, seq_len)?.unsqueeze(1)?.unsqueeze(D::Minus1)?;
+    let sin = rows(sin, seq_len)?.unsqueeze(1)?.unsqueeze(D::Minus1)?;
+    let x = xs.reshape((b_sz, n_head, seq_len, n_embd / 2, 2))?;
+    let (x0, x1) = (x.narrow(D::Minus1, 0, 1)?, x.narrow(D::Minus1, 1, 1)?);
+    let y0 = (x0.broadcast_mul(&cos)? - x1.broadcast_mul(&sin)?)?;
+    let y1 = (x0.broadcast_mul(&sin)? + x1.broadcast_mul(&cos)?)?;
+    Tensor::cat(&[y0, y1], D::Minus1)?.flatten_from(D::Minus2)
+}
+
+/// `rope` from basic ops, as `traced_rope_i`. Rotated halves, `(b, h, t, d)`.
+fn traced_rope(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+    let seq_len = xs.dim(2)?;
+    let cos = Tensor::cat(&[&cos, &cos], D::Minus1)?;
+    let sin = Tensor::cat(&[&sin, &sin], D::Minus1)?;
+    let cos = rows(&cos, seq_len)?.unsqueeze(1)?;
+    let sin = rows(&sin, seq_len)?.unsqueeze(1)?;
+    xs.broadcast_mul(&cos)? + rotate_half(xs)?.broadcast_mul(&sin)?
+}
+
+/// `rope_thd` from basic ops, as `traced_rope_i`. Rotated halves, `(b, t, h, d)`.
+fn traced_rope_thd(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+    let seq_len = xs.dim(1)?;
+    let cos = Tensor::cat(&[&cos, &cos], D::Minus1)?;
+    let sin = Tensor::cat(&[&sin, &sin], D::Minus1)?;
+    let cos = rows(&cos, seq_len)?.unsqueeze(2)?;
+    let sin = rows(&sin, seq_len)?.unsqueeze(2)?;
+    xs.broadcast_mul(&cos)? + rotate_half(xs)?.broadcast_mul(&sin)?
+}
+
 fn rope_check_cs(cs: &Tensor, b_sz: usize) -> Result<(usize, usize)> {
     match *cs.dims() {
         [t, d] => Ok((t, d)),
@@ -283,6 +325,10 @@ pub fn rope_i(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
     }
     if !sin.is_contiguous() {
         candle::bail!("sin has to be contiguous in rope")
+    }
+    // As in `crate::ops::softmax_last_dim`.
+    if crate::ops::tracked(&[xs, cos, sin]) {
+        return traced_rope_i(xs, cos, sin);
     }
     xs.apply_op3_no_bwd(cos, sin, &RotaryEmbI)
 }
@@ -577,6 +623,10 @@ pub fn rope(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
     if !sin.is_contiguous() {
         candle::bail!("sin has to be contiguous in rope")
     }
+    // As in `crate::ops::softmax_last_dim`.
+    if crate::ops::tracked(&[xs, cos, sin]) {
+        return traced_rope(xs, cos, sin);
+    }
     xs.apply_op3_no_bwd(cos, sin, &RotaryEmb)
 }
 
@@ -851,6 +901,10 @@ pub fn rope_thd(xs: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
     }
     if !sin.is_contiguous() {
         candle::bail!("sin has to be contiguous in rope")
+    }
+    // As in `crate::ops::softmax_last_dim`.
+    if crate::ops::tracked(&[xs, cos, sin]) {
+        return traced_rope_thd(xs, cos, sin);
     }
     xs.apply_op3_no_bwd(cos, sin, &RotaryEmbThd)
 }

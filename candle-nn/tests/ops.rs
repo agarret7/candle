@@ -355,6 +355,42 @@ fn rope_thd(device: &Device) -> Result<()> {
     Ok(())
 }
 
+// On tracked inputs the rope variants compute from basic ops, which record their graph, so
+// `backward()` reaches the input; the result matches the fused kernel's, for 2d and 3d cos/sin.
+fn rope_tracked(device: &Device) -> Result<()> {
+    use candle_nn::rotary_emb::{rope, rope_i, rope_thd};
+    let (b_size, num_head, seq_len, head_dim) = (2, 3, 5, 8);
+    let x = Tensor::randn(0f32, 1., (b_size, num_head, seq_len, head_dim), device)?;
+    // `seq_len + 2` rows: the kernels read only the first `seq_len`.
+    let tables = [
+        (
+            Tensor::randn(0f32, 1., (seq_len + 2, head_dim / 2), device)?,
+            Tensor::randn(0f32, 1., (seq_len + 2, head_dim / 2), device)?,
+        ),
+        (
+            Tensor::randn(0f32, 1., (b_size, seq_len + 2, head_dim / 2), device)?,
+            Tensor::randn(0f32, 1., (b_size, seq_len + 2, head_dim / 2), device)?,
+        ),
+    ];
+    type Rope = fn(&Tensor, &Tensor, &Tensor) -> Result<Tensor>;
+    let x_thd = x.transpose(1, 2)?.contiguous()?;
+    for (f, x) in [(rope as Rope, &x), (rope_i, &x), (rope_thd, &x_thd)] {
+        for (cos, sin) in &tables {
+            let cos = cos.narrow(cos.rank() - 2, 0, seq_len)?.contiguous()?;
+            let sin = sin.narrow(sin.rank() - 2, 0, seq_len)?.contiguous()?;
+            let fused = f(x, &cos, &sin)?;
+            let var = candle::Var::from_tensor(x)?;
+            let traced = f(var.as_tensor(), &cos, &sin)?;
+            assert!(traced.op().is_some(), "the traced rope records no graph");
+            let diff = (&traced - &fused)?.abs()?.max_all()?.to_vec0::<f32>()?;
+            assert!(diff < 1e-5, "traced and fused rope differ by {diff}");
+            let grads = traced.sqr()?.sum_all()?.backward()?;
+            assert!(grads.get(&var).is_some(), "backward() didn't reach the input");
+        }
+    }
+    Ok(())
+}
+
 fn sigmoid(device: &Device) -> Result<()> {
     let data = &[[[3f32, 1., 4.], [1., 5., 9.]], [[2., 1., 7.], [8., 2., 8.]]];
     let tensor = Tensor::new(data, device)?;
@@ -368,6 +404,7 @@ fn sigmoid(device: &Device) -> Result<()> {
 test_device!(ropei, ropei_cpu, ropei_gpu, ropei_metal);
 test_device!(rope, rope_cpu, rope_gpu, rope_metal);
 test_device!(rope_thd, rope_thd_cpu, rope_thd_gpu, rope_thd_metal);
+test_device!(rope_tracked, rope_tracked_cpu, rope_tracked_gpu, rope_tracked_metal);
 test_device!(softmax, softmax_cpu, softmax_gpu, softmax_metal);
 test_device!(rms_norm, rms_norm_cpu, rms_norm_gpu, rms_norm_metal);
 test_device!(rms_norml, rms_norml_cpu, rms_norml_gpu, rms_norml_metal);
