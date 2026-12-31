@@ -434,7 +434,17 @@ impl candle::CustomOp1 for SoftmaxLastDim {
     }
 }
 
+// Whether any of `tensors` is a variable or computed from one, so its graph is recorded.
+fn tracked(tensors: &[&Tensor]) -> bool {
+    tensors.iter().any(|t| t.is_variable() || t.op().is_some())
+}
+
+/// The fused kernel, or for tracked inputs the same computation from basic ops, which record
+/// their graph (the fused kernel has no backward pass, and graph tracers can't see into it).
 pub fn softmax_last_dim(xs: &Tensor) -> Result<Tensor> {
+    if tracked(&[xs]) {
+        return softmax(xs, D::Minus1);
+    }
     xs.apply_op1_no_bwd(&SoftmaxLastDim)
 }
 
@@ -680,6 +690,10 @@ pub fn rms_norm(xs: &Tensor, alpha: &Tensor, eps: f32) -> Result<Tensor> {
             xs.shape(),
             alpha.shape()
         )
+    }
+    // As in `softmax_last_dim`.
+    if tracked(&[xs, alpha]) {
+        return rms_norm_slow(xs, alpha, eps);
     }
     xs.apply_op2_no_bwd(alpha, &RmsNorm { eps })
 }
@@ -940,6 +954,10 @@ pub fn layer_norm(xs: &Tensor, alpha: &Tensor, beta: &Tensor, eps: f32) -> Resul
             alpha.shape(),
             beta.shape()
         )
+    }
+    // As in `softmax_last_dim`.
+    if tracked(&[xs, alpha, beta]) {
+        return layer_norm_slow(xs, alpha, beta, eps);
     }
     xs.apply_op3_no_bwd(alpha, beta, &LayerNorm { eps })
 }

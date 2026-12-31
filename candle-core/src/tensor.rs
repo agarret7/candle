@@ -2114,7 +2114,8 @@ impl Tensor {
         self.is_variable
     }
 
-    pub(crate) fn op(&self) -> &Option<Op> {
+    /// The operation that produced this tensor, if its graph is being tracked.
+    pub fn op(&self) -> &Option<Op> {
         &self.op
     }
 
